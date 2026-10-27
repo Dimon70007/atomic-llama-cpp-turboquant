@@ -13,7 +13,11 @@ on:
   workflow_dispatch:
     inputs:
       sign:
+<<<<<<< HEAD
         description: "Authenticode-sign the Windows runtime binaries with the Azure Key Vault key"
+=======
+        description: "Authenticode-sign the Windows runtime binaries (costs KeyLocker signatures)"
+>>>>>>> 0fe16d12d (Merge pull request #97 from AtomicBot-ai/release/b10298-2.1.0)
         type: boolean
         default: false
   push:
@@ -641,6 +645,7 @@ jobs:
 
   windows-x64:
     runs-on: windows-2022
+<<<<<<< HEAD
     # Signing goes through Azure Key Vault: the OIDC federated credential is
     # bound to the codesign environment, which also holds the AZURE_*
     # variables. Only runs that sign enter it (same condition as the "Sign
@@ -651,6 +656,8 @@ jobs:
     permissions:
       contents: read
       id-token: write
+=======
+>>>>>>> 0fe16d12d (Merge pull request #97 from AtomicBot-ai/release/b10298-2.1.0)
 
     strategy:
       fail-fast: false
@@ -765,6 +772,7 @@ jobs:
               Copy-Item $_.FullName -Destination $dst -Force
             }
 
+<<<<<<< HEAD
       # Dev binaries are for internal testing: unsigned by default. Sign on
       # demand: a manual run with "sign", or the repository variable
       # SIGN_DEV_BUILDS=true; then only the runtime the app runs, and a signing
@@ -772,6 +780,14 @@ jobs:
       # the archives from being published. Signed before staging, so the
       # archive carries them. Keep this condition in sync with the job's
       # environment.
+=======
+      # Dev binaries are for internal testing: unsigned by default. Every signed
+      # file costs one KeyLocker signature (about 200 per push when everything
+      # was signed). Sign on demand: a manual run with "sign", or the repository
+      # variable SIGN_DEV_BUILDS=true; then only the runtime the app runs, and a
+      # signing failure (quota, DigiCert outage) does not stop the archives from
+      # being published. Signed before staging, so the archive carries them.
+>>>>>>> 0fe16d12d (Merge pull request #97 from AtomicBot-ai/release/b10298-2.1.0)
       - name: Sign Windows binaries
         if: ${{ github.event_name != 'pull_request' && (inputs.sign || vars.SIGN_DEV_BUILDS == 'true') }}
         continue-on-error: true
@@ -779,10 +795,16 @@ jobs:
         with:
           path: build\bin\Release
           scope: runtime
+<<<<<<< HEAD
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           key-vault: ${{ vars.AZURE_KEY_VAULT }}
           certificate: ${{ vars.AZURE_CODESIGN_CERT }}
+=======
+          sm-api-key: ${{ secrets.SM_API_KEY }}
+          sm-client-cert-b64: ${{ secrets.SM_CLIENT_CERT_FILE_B64 }}
+          sm-client-cert-password: ${{ secrets.SM_CLIENT_CERT_PASSWORD }}
+>>>>>>> 0fe16d12d (Merge pull request #97 from AtomicBot-ai/release/b10298-2.1.0)
 
       - name: Prepare archive
         shell: pwsh
@@ -816,12 +838,15 @@ jobs:
   # row: different toolchain, and the matrix row names are required checks.
   windows-x64-rocm:
     runs-on: windows-2022
+<<<<<<< HEAD
     # Same signing setup as windows-x64: enters the codesign environment only
     # when the "Sign HIP backend" step will run.
     environment: ${{ (github.event_name != 'pull_request' && (inputs.sign || vars.SIGN_DEV_BUILDS == 'true')) && 'codesign' || '' }}
     permissions:
       contents: read
       id-token: write
+=======
+>>>>>>> 0fe16d12d (Merge pull request #97 from AtomicBot-ai/release/b10298-2.1.0)
     env:
       # ROCm wheels (TheRock). Keep in sync with the upstream `windows-rocm` job.
       ROCM_VERSION: "10.0.0"
@@ -993,10 +1018,16 @@ jobs:
         uses: ./.github/actions/windows-code-sign
         with:
           path: hip-out
+<<<<<<< HEAD
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           key-vault: ${{ vars.AZURE_KEY_VAULT }}
           certificate: ${{ vars.AZURE_CODESIGN_CERT }}
+=======
+          sm-api-key: ${{ secrets.SM_API_KEY }}
+          sm-client-cert-b64: ${{ secrets.SM_CLIENT_CERT_FILE_B64 }}
+          sm-client-cert-password: ${{ secrets.SM_CLIENT_CERT_PASSWORD }}
+>>>>>>> 0fe16d12d (Merge pull request #97 from AtomicBot-ai/release/b10298-2.1.0)
 
       - name: Upload HIP backend
         uses: actions/upload-artifact@v4

@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # Atomic Engine
 
 Atomic Engine is an inference engine under development on top of llama.cpp,
@@ -279,6 +280,11 @@ llama serve -hf ggml-org/Qwen3.5-0.8B-GGUF
 - [sheredom/subprocess.h](https://github.com/sheredom/subprocess.h) - Single-header process launching solution for C and C++ - Public domain
 
 
+=======
+# Atomic llama.cpp
+
+![atomic llama](https://github.com/AtomicBot-ai/.github/raw/main/assets/atomic%20llama.png)
+>>>>>>> 0fe16d12d (Merge pull request #97 from AtomicBot-ai/release/b10298-2.1.0)
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 [![Release](https://img.shields.io/github/v/release/ggml-org/llama.cpp)](https://github.com/ggml-org/llama.cpp/releases)
