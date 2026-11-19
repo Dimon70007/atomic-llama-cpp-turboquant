@@ -2572,8 +2572,13 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
         // (observed on Nemotron-H's ReLU^2 FFN on Metal).
         static const bool tq_no_rotate = getenv("TQ_NO_ROTATE") != nullptr;
 
+        // rotate-act walks src1 as a flat array and rewrites it in place, so it requires
+        // contiguous src1. A view (k_v > k) must take the standard mul_mm path, which
+        // honours nb11. Same gate as the CUDA TQ fast path.
+        const bool tq_rotate_act_ok = ggml_is_contiguous(op->src[1]);
+
         // TQ weight optimization: pre-rotate activations, use no-RHT dequant, then un-rotate
-        if (is_tq_weight && ne00 % 32 == 0 && !tq_no_rotate) {
+        if (is_tq_weight && ne00 % 32 == 0 && tq_rotate_act_ok && !tq_no_rotate) {
             // Step 1: Forward-rotate src1 in-place
             const int64_t n_act = (int64_t)ne10 * ne11 * ne12 * ne13;
             int64_t n_act_val = n_act;
@@ -2830,8 +2835,10 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
         ggml_metal_op_concurrency_reset(ctx);
 
         {
-            // TQ weight MoE: pre-rotate activations for rotated dispatch
-            if (is_tq_weight && ne00 % 32 == 0) {
+            // TQ weight MoE: pre-rotate activations for rotated dispatch.
+            // rotate-act requires contiguous src1 (it walks the buffer flat and rewrites
+            // it in place); a view must take the stride-aware mul_mm_id path below.
+            if (is_tq_weight && ne00 % 32 == 0 && ggml_is_contiguous(op->src[1])) {
                 const int64_t n_act = (int64_t)ne10 * ne11 * ne12 * ne13;
                 int64_t n_act_val = n_act;
 
