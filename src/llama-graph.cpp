@@ -1537,6 +1537,10 @@ ggml_tensor * llm_graph_context::build_lora_mm(
           ggml_tensor * cur,
           ggml_tensor * w_s,
         enum ggml_prec   prec) const {
+    if (!w_s) {
+        w_s = model.get_w_scale(w);
+    }
+
     ggml_tensor * res = ggml_mul_mat(ctx0, w, cur);
 
     if (prec != GGML_PREC_DEFAULT) {
@@ -1574,6 +1578,10 @@ ggml_tensor * llm_graph_context::build_lora_mm_id(
           ggml_tensor * cur, // ggml_tensor * b
           ggml_tensor * ids,
           ggml_tensor * w_s) const {
+    if (!w_s) {
+        w_s = model.get_w_scale(w);
+    }
+
     ggml_tensor * res = ggml_mul_mat_id(ctx0, w, cur, ids);
 
     if (w_s) {

@@ -634,6 +634,11 @@ struct llama_model {
     llama_hparams hparams = {};
     llama_vocab   vocab;
 
+    // weight -> "<name>.scale" tensor (NVFP4-style scale2), applied by build_lora_mm
+    std::unordered_map<const ggml_tensor *, ggml_tensor *> w_scales;
+
+    ggml_tensor * get_w_scale(const ggml_tensor * w) const;
+
     // for classifier models
     std::vector<std::string> classifier_labels;
 
