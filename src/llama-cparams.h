@@ -20,6 +20,7 @@ struct llama_cparams {
     int32_t  n_threads_batch; // number of threads to use for batch processing
 
     int32_t  nextn_layer_offset = 0;
+    bool spark_draft_ids = false; // proposal-only call, one Inkling noise block
 
     enum llama_moe_cache_mode moe_cache_mode;
     size_t moe_cache_budget_mib;
