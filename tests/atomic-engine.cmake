@@ -14,7 +14,10 @@ llama_build_and_test(test-expert-executor.cpp
     ${PROJECT_SOURCE_DIR}/src/llama-memory-budget.cpp
     ${PROJECT_SOURCE_DIR}/src/llama-memory-contract.cpp
     ${PROJECT_SOURCE_DIR}/src/llama-expert-executor.cpp
-    LINK ggml Threads::Threads)
+    LINK ggml llama Threads::Threads)
+target_include_directories(test-expert-executor PRIVATE
+    ${PROJECT_SOURCE_DIR}/include
+    ${PROJECT_SOURCE_DIR}/src)
 set_tests_properties(test-expert-executor PROPERTIES TIMEOUT 30)
 llama_build_and_test(test-memory-contract.cpp
     ${PROJECT_SOURCE_DIR}/src/llama-memory-budget.cpp
