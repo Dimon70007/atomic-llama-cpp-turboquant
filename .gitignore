@@ -40,7 +40,7 @@
 /lcov-report/
 
 # Build Artifacts
-
+logs/*
 /tags
 /.build/
 /.work/
