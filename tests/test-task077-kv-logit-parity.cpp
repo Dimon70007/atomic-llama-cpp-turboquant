@@ -142,8 +142,8 @@ static void print_row(const char * label, const Result & r, bool required) {
     (void) required;
 }
 
-static std::vector<llama_token> tokenize(const llama_vocab * vocab, const std::string & text) {
-    std::vector<llama_token> tokens(N_PROMPT_TOKENS + 64);
+static std::vector<llama_token> tokenize(const llama_vocab * vocab, const std::string & text, int n_max) {
+    std::vector<llama_token> tokens(n_max + 64);
     int n = llama_tokenize(vocab, text.c_str(), (int32_t) text.size(),
                            tokens.data(), (int32_t) tokens.size(),
                            /*add_special*/ true, /*parse_special*/ true);
@@ -156,8 +156,8 @@ static std::vector<llama_token> tokenize(const llama_vocab * vocab, const std::s
         return {};
     }
     tokens.resize(n);
-    if ((int) tokens.size() > N_PROMPT_TOKENS) {
-        tokens.resize(N_PROMPT_TOKENS);
+    if ((int) tokens.size() > n_max) {
+        tokens.resize(n_max);
     }
     return tokens;
 }
@@ -210,12 +210,21 @@ struct Params {
     int         ub_a   = 512;
     int         ub_b   = 256;
     int         n_ctx  = 4096;
+    // Prompt cap. Must be well above size_swa for the SWA ring to rotate: with
+    // n_swa 1024 and -ub 512 the ring is 1536 cells, so a shorter prompt never
+    // wraps it and the index paths this harness exists to measure never run.
+    int         max_prompt_tokens = N_PROMPT_TOKENS;
     int         n_gpu  = 999;
     bool        check_ctxcp = false;
     bool        swa_full    = false;
     int         split_at   = 0;   // 0 = default (half); else an explicit split point
     std::string dump_to;      // write the prefill logits here
-    std::string compare_with;  // compare the prefill logits against this dump
+    std::string compare_with; // compare the prefill logits against this dump
+    // TASK-077.1 F8: save/restore the KV cache and compare, instead of comparing
+    // two prefills. This is the round-trip the ctxcp flag was supposed to test.
+    bool        roundtrip = false;
+    std::string rt_dump;      // write the post-restore logits here
+    std::string rt_compare;   // compare against a straight-line prefill dump
 };
 
 static llama_context * make_ctx(const llama_model * model, const Params & p,
@@ -255,7 +264,11 @@ int main(int argc, char ** argv) {
         else if (a == "--ngl")                 p.n_gpu  = std::stoi(next());
         else if (a == "--dump")                p.dump_to = next();
         else if (a == "--compare-with")        p.compare_with = next();
+        else if (a == "--roundtrip")           p.roundtrip = true;
+        else if (a == "--rt-dump")             p.rt_dump = next();
+        else if (a == "--rt-compare")          p.rt_compare = next();
         else if (a == "--swa-full")            p.swa_full = true;
+        else if (a == "--max-prompt-tokens")   p.max_prompt_tokens = std::stoi(next());
         else if (a == "--split-at")            p.split_at = std::stoi(next());
         else {
             std::fprintf(stderr, "unknown argument: %s\n", a.c_str());
@@ -299,7 +312,7 @@ int main(int argc, char ** argv) {
         }
         std::fclose(f);
     }
-    const std::vector<llama_token> tokens = tokenize(vocab, text);
+    const std::vector<llama_token> tokens = tokenize(vocab, text, p.max_prompt_tokens);
     if (tokens.empty()) {
         std::fprintf(stderr, "FAIL: prompt tokenized to nothing\n");
         llama_model_free(model);
@@ -329,11 +342,103 @@ int main(int argc, char ** argv) {
     std::printf("# model   : %s\n", p.model.c_str());
     std::printf("# ctv     : %s\n", p.v_type.c_str());
     std::printf("# tokens  : %d\n", (int) tokens.size());
+    {
+        // The ring must rotate for the index paths this harness measures to run at
+        // all: with n_swa 1024 and ubatch 512 the ring is ~1536 cells, so a 512-token
+        // prompt never wraps it. Print the ratio so a short run cannot be mistaken
+        // for a measurement of that mode again.
+        const int32_t n_swa = llama_model_n_swa(model);
+        const int     wraps = n_swa > 0 ? (int) (tokens.size() / (size_t) n_swa) : 0;
+        std::printf("# n_swa   : %d  ring wraps: %d%s\n", (int) n_swa, wraps,
+                    n_swa > 0 && wraps < 1 ? "  <-- WARNING: prompt does not wrap the SWA ring" : "");
+    }
     std::printf("# ubatch  : a=%d b=%d  swa_full=%d\n\n", p.ub_a, p.ub_b, (int) p.swa_full);
     std::printf("%-32s %-11s %-11s %-11s %-11s %-11s %-11s %-8s %s\n",
                 "comparison", "max|a-b|", "p50", "p99", "p99.9", "rms", "KL(a||b)", "n>eps", "top1");
 
     int failures = 0;
+
+    // ---- TASK-077.1 F8: KV save/restore round-trip --------------------------
+    // The two arms must differ in EXACTLY ONE thing: whether the cache was written
+    // to a blob and read back. Any difference in batch shape between them is
+    // measured as if it were a cache defect - F6 put that effect at KL 1.2, which
+    // would swamp everything this test is looking for.
+    //
+    // So both arms take the same route:
+    //   1. prefill the prefix (all but the last token) with the same ubatch;
+    //   2. decode the last token as a single-token batch - in the roundtrip arm a
+    //      save + clear + restore happens between (1) and (2), in the straight arm
+    //      nothing happens;
+    //   3. compare the logits of that last decode.
+    // Same tokens, same positions, same batch shapes. Only the blob differs.
+    if (p.roundtrip) {
+        const llama_token extra = tokens.back();
+        std::vector<llama_token> prefix(tokens.begin(), tokens.end() - 1);
+
+        std::vector<float> l_straight, l_roundtrip;
+
+        {   // straight: prefill prefix, then decode extra - no save/restore at all
+            Ctx c;
+            c.ctx = make_ctx(model, p, type_v, turbo_ok);
+            if (!c.ctx || !run_prefill(c, prefix, p.ub_a, l_straight)) {
+                std::fprintf(stderr, "FAIL: straight prefix prefill failed\n");
+                llama_model_free(model);
+                return 1;
+            }
+            if (!run_one_step(c, extra, l_straight)) {
+                std::fprintf(stderr, "FAIL: straight final decode failed\n");
+                llama_model_free(model);
+                return 1;
+            }
+        }
+        {   // roundtrip: prefill prefix, save, clear, restore, then decode extra
+            Ctx c;
+            c.ctx = make_ctx(model, p, type_v, turbo_ok);
+            if (!c.ctx || !run_prefill(c, prefix, p.ub_a, l_roundtrip)) {
+                std::fprintf(stderr, "FAIL: prefix prefill failed\n");
+                llama_model_free(model);
+                return 1;
+            }
+            const size_t need = llama_state_seq_get_size(c.ctx, 0);
+            std::vector<uint8_t> blob(need);
+            const size_t got = llama_state_seq_get_data(c.ctx, blob.data(), blob.size(), 0);
+            if (got != need) {
+                std::fprintf(stderr, "FAIL: state_seq_get_data returned %zu of %zu\n", got, need);
+                llama_model_free(model);
+                return 1;
+            }
+            llama_memory_clear(llama_get_memory(c.ctx), true);
+            const size_t set = llama_state_seq_set_data(c.ctx, blob.data(), blob.size(), 0);
+            if (set != need) {
+                std::fprintf(stderr, "FAIL: state_seq_set_data accepted %zu of %zu\n", set, need);
+                llama_model_free(model);
+                return 1;
+            }
+            c.n_past = (int) prefix.size();
+            if (!run_one_step(c, extra, l_roundtrip)) {
+                std::fprintf(stderr, "FAIL: post-restore decode failed\n");
+                llama_model_free(model);
+                return 1;
+            }
+        }
+
+        const Result r = compare(l_straight.data(), l_roundtrip.data(), (int) l_straight.size());
+        print_row("kv roundtrip vs straight", r, true);
+
+        if (!p.rt_dump.empty()) {
+            FILE * fo = std::fopen(p.rt_dump.c_str(), "wb");
+            if (fo) {
+                const int32_t n = (int32_t) l_roundtrip.size();
+                std::fwrite(&n, sizeof n, 1, fo);
+                std::fwrite(l_roundtrip.data(), sizeof(float), l_roundtrip.size(), fo);
+                std::fclose(fo);
+                std::printf("dumped %d roundtrip logits to %s\n", n, p.rt_dump.c_str());
+            }
+        }
+
+        llama_model_free(model);
+        return r.max_abs > 0.0 ? 1 : 0;
+    }
 
     // ---- reference-dump mode ------------------------------------------------
     // --dump writes the prefill logits; --compare-with reads such a dump and
