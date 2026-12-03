@@ -8880,6 +8880,10 @@ static const ggml_type all_types[] = {
     GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ1_S, GGML_TYPE_IQ1_M,
     GGML_TYPE_IQ4_NL, GGML_TYPE_IQ3_S, GGML_TYPE_IQ4_XS,
     GGML_TYPE_TQ3_1S, GGML_TYPE_TQ4_1S,
+    // TASK-077.2: the turbo KV types had no SET_ROWS coverage at all, which is how a
+    // turbo4-only write defect survived. Both are KV-cache-only types, so they belong
+    // in this matrix even though they are never weights.
+    GGML_TYPE_TURBO3_0, GGML_TYPE_TURBO4_0,
 };
 
 static const ggml_type base_types[] = {
