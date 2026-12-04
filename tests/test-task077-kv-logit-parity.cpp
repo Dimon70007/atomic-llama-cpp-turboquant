@@ -39,6 +39,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <array>
 #include <cstdint>
 #include <vector>
 
@@ -218,6 +219,10 @@ struct Params {
     bool        check_ctxcp = false;
     bool        swa_full    = false;
     int         split_at   = 0;   // 0 = default (half); else an explicit split point
+    // TASK-077.9: device placement. Empty = llama.cpp picks by free VRAM.
+    // tensor_split is a MODEL parameter (llama.h:342), not a context one, so it is
+    // applied before llama_load_model_from_file, not in make_ctx.
+    std::string tensor_split;
     std::string dump_to;      // write the prefill logits here
     std::string compare_with; // compare the prefill logits against this dump
     // TASK-077.1 F8: save/restore the KV cache and compare, instead of comparing
@@ -268,6 +273,7 @@ int main(int argc, char ** argv) {
         else if (a == "--rt-dump")             p.rt_dump = next();
         else if (a == "--rt-compare")          p.rt_compare = next();
         else if (a == "--swa-full")            p.swa_full = true;
+        else if (a == "--tensor-split")        p.tensor_split = next();
         else if (a == "--max-prompt-tokens")   p.max_prompt_tokens = std::stoi(next());
         else if (a == "--split-at")            p.split_at = std::stoi(next());
         else {
@@ -290,6 +296,32 @@ int main(int argc, char ** argv) {
 
     llama_model_params mp = llama_model_default_params();
     mp.n_gpu_layers = p.n_gpu;
+    // TASK-077.9: parse "1.2,0.8" into the fixed llama_max_devices() array and hand
+    // the pointer to the model params. A single value is valid (all weight on one
+    // device); empty leaves llama.cpp's free-VRAM heuristic in place.
+    std::vector<float> ts(llama_max_devices(), 0.0f);
+    if (!p.tensor_split.empty()) {
+        size_t pos = 0;
+        int idx = 0;
+        while (pos <= p.tensor_split.size() && idx < (int) ts.size()) {
+            const size_t comma = p.tensor_split.find(',', pos);
+            const std::string tok = p.tensor_split.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+            if (tok.empty()) {
+                break;
+            }
+            ts[idx++] = std::stof(tok);
+            if (comma == std::string::npos) {
+                break;
+            }
+            pos = comma + 1;
+        }
+        if (idx == 0) {
+            std::fprintf(stderr, "FAIL: --tensor-split %s parsed to nothing\n", p.tensor_split.c_str());
+            return 2;
+        }
+        std::printf("# tensor_split: %s (%d values)\n", p.tensor_split.c_str(), idx);
+        mp.tensor_split = ts.data();
+    }
     llama_model * model = llama_model_load_from_file(p.model.c_str(), mp);
     if (!model) {
         std::fprintf(stderr, "FAIL: cannot load model %s\n", p.model.c_str());
@@ -321,7 +353,9 @@ int main(int argc, char ** argv) {
 
     ggml_type type_v = GGML_TYPE_Q8_0;
     bool turbo_ok = true;
-    if (p.v_type == "turbo2")      type_v = GGML_TYPE_TURBO2_0;
+    if      (p.v_type == "f16")    type_v = GGML_TYPE_F16;
+    else if (p.v_type == "f32")    type_v = GGML_TYPE_F32;
+    else if (p.v_type == "turbo2") type_v = GGML_TYPE_TURBO2_0;
     else if (p.v_type == "turbo3") type_v = GGML_TYPE_TURBO3_0;
     else if (p.v_type == "turbo4") type_v = GGML_TYPE_TURBO4_0;
     else if (p.v_type == "q8_0")   type_v = GGML_TYPE_Q8_0;
