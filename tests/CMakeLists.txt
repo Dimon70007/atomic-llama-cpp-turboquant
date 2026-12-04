@@ -368,6 +368,10 @@ if (NOT LLAMA_SANITIZE_ADDRESS AND NOT GGML_SCHED_NO_REALLOC)
   llama_build_and_test(test-opt.cpp)
 endif()
 llama_build_and_test(test-backend-ops.cpp)
+# TASK-077.9: MTP draft-context KV type probe.
+llama_build(test-task077-mtp-draft-kv-types.cpp)
+# TASK-077.4: per-layer split instrument.
+llama_build(test-task077-layer-split.cpp)
 if (NOT LLAMA_USE_SYSTEM_GGML)
     llama_build(test-moe-cache.cpp)
     if (GGML_CUDA)

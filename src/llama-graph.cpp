@@ -2676,7 +2676,18 @@ ggml_tensor * llm_graph_context::build_attn_mha(
         if (v->type == GGML_TYPE_TURBO3_0 || v->type == GGML_TYPE_TURBO4_0 || v->type == GGML_TYPE_TURBO2_0) {
             const bool k_is_turbo = (k->type == GGML_TYPE_TURBO3_0 || k->type == GGML_TYPE_TURBO4_0 || k->type == GGML_TYPE_TURBO2_0);
             const ggml_tensor * group_src = k_is_turbo ? k : v;
-            const int turbo_group = (group_src->ne[0] % 128 == 0) ? 128 : 64;
+            int turbo_group = (group_src->ne[0] % 128 == 0) ? 128 : 64;
+            // TASK-077.11 (H5): diagnostic override. If the read-side group disagrees with
+            // the write-side block, forcing them equal changes the round-trip number.
+            // Instrument only - unset in production, and it prints what it did.
+            if (const char * tg_env = getenv("TURBO_FORCE_GROUP")) {
+                const int forced = std::atoi(tg_env);
+                if (forced > 0 && forced != turbo_group) {
+                    LLAMA_LOG_WARN("%s: TURBO_FORCE_GROUP: turbo_group %d -> %d (group_src ne0 = %d)\n",
+                                   __func__, turbo_group, forced, (int) group_src->ne[0]);
+                    turbo_group = forced;
+                }
+            }
             if (cur->ne[0] % turbo_group == 0) {
                 if (!ggml_is_contiguous(cur)) { cur = ggml_cont(ctx0, cur); }
                 ggml_tensor * innerq_scale = mctx ? mctx->get_turbo_innerq_scale_inv() : nullptr;

@@ -3054,8 +3054,26 @@ static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
         return;
     }
     if (ggml_cuda_should_use_mmq(src0->type, cc, ne11, /*n_experts =*/ 0)) {
+        // TASK-077.10: which matmul path a type/batch takes is invisible otherwise, and the
+        // batch-split divergence depends on it. Env-gated so production logs stay quiet.
+        if (getenv("GGML_CUDA_TRACE_MMQ")) {
+            static std::atomic<int> n_trace{0};
+            const int n = n_trace.fetch_add(1);
+            if (n < 200) {
+                GGML_LOG_INFO("mmq-trace: type=%s ne11=%" PRId64 " -> MMQ\n",
+                              ggml_type_name(src0->type), ne11);
+            }
+        }
         ggml_cuda_mul_mat_q(ctx, src0, src1, nullptr, dst);
         return;
+    }
+    if (getenv("GGML_CUDA_TRACE_MMQ")) {
+        static std::atomic<int> n_trace_c{0};
+        const int n = n_trace_c.fetch_add(1);
+        if (n < 200) {
+            GGML_LOG_INFO("mmq-trace: type=%s ne11=%" PRId64 " -> cuBLAS\n",
+                          ggml_type_name(src0->type), ne11);
+        }
     }
     // TQ weight types: fused dp4a path (decode) or runtime q8_0 conversion + cuBLAS (prefill).
     // Note: upstream removed the fork's `!split` guard, so TQ weights on multi-GPU split layouts
