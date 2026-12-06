@@ -24,6 +24,8 @@ void llama_model_inkling::load_arch_hparams(llama_model_loader & ml) {
     for (uint32_t il = 0; il < hparams.n_layer(); ++il) {
         hparams.is_recr_impl[il] = 1;
     }
+    // Dual-path: attention KV + shortconv recurrent on every layer (see has_kv / falcon-h1).
+    hparams.recr_has_kv = true;
 
     ml.get_key(LLM_KV_INKLING_D_REL,            hparams.inkling_d_rel);
     ml.get_key(LLM_KV_INKLING_REL_EXTENT,       hparams.inkling_rel_extent);

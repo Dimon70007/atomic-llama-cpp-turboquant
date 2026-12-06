@@ -313,7 +313,8 @@ bool llama_hparams::has_kv(uint32_t il) const {
     // how n_layer_kv_from_start is set. Hybrid stacks (qwen35) mark those layers
     // in is_recr_impl; ignoring them made n_layer_kv() report every layer and
     // put q8 slots on layers that have no cache at all.
-    if (is_recr(il)) {
+    // Dual-path hybrids set recr_has_kv: each layer keeps both recurrent state and KV.
+    if (is_recr(il) && !recr_has_kv) {
         return false;
     }
 

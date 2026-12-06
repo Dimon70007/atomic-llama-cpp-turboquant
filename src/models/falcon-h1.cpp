@@ -12,6 +12,8 @@ void llama_model_falcon_h1::load_arch_hparams(llama_model_loader & ml) {
     ml.get_key(LLM_KV_SSM_GROUP_COUNT,    hparams.ssm_n_group);
 
     std::fill(hparams.is_recr_impl.begin(), hparams.is_recr_impl.end(), true);
+    // Every layer runs attention + Mamba2; KV cache must still be allocated (see has_kv).
+    hparams.recr_has_kv = true;
 
     switch (hparams.n_layer()) {
         case 36:
