@@ -166,6 +166,10 @@ struct llama_hparams {
     // for hybrid state space models
     std::array<uint32_t, LLAMA_MAX_LAYERS> is_recr_impl;
 
+    // Dual-path hybrids (falcon-h1, inkling): every layer is recurrent AND keeps a KV cache.
+    // When false (default), is_recr layers are exclusive recurrent and has_kv() returns false.
+    bool recr_has_kv = false;
+
     // for State Space Models
     uint32_t ssm_d_conv  = 0;
     uint32_t ssm_d_inner = 0;

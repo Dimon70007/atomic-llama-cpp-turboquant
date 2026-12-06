@@ -35,6 +35,12 @@ Releases before `b10269-1.5.0` predate this file; see the git history.
 
 ### Fixed
 
+- **TASK-099: Metal verify hard fails.** Dual-path hybrids (falcon-h1, inkling)
+  set `recr_has_kv` so recurrent layers still get a KV cache (`has_kv`); fixes
+  context init `unordered_map::at: key not found`. Metal declines TURBO2/3/4
+  for GET_ROWS and MUL_MAT(/_ID) (KV-only; skip instead of abort/SIGSEGV).
+  `verify-rebase-post.sh units`: main + backend-ops-full + backend-ops-turbo PASS.
+
 - **TASK-073 ST-4: the MTP state restore rejected every non-Groot checkpoint.**
   `set_state` compared the carry's stamped position against the *live* memory's
   `pos_max`. At restore time that memory still holds the previous request's cells
