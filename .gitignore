@@ -33,7 +33,7 @@
 /.vs/
 /.vscode/
 /nppBackup
-
+logs
 # Coverage
 
 /gcovr-report/
