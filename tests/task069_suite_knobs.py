@@ -53,12 +53,16 @@ ALLOWED_PROFILES: Final[dict[str, tuple[str, str]]] = {
     "gemma4_26b_a4b_mtp_cuda_nomtp_v100_product_e2e": ("nomtp", "v100_product"),
     # legacy alias from parent-repo mis-place (still accepted as metal_parity)
     "gemma4_26b_a4b_mtp_cuda_task069_suite": ("mtp", "metal_parity"),
+    # TASK-110: Qwen3.8 built-in NextN (shared_nextn; no separate draft GGUF)
+    "qwen38_27b_mtp_cuda_e2e": ("mtp", "qwen38_builtin"),
+    "qwen38_27b_mtp_cuda_nomtp_e2e": ("nomtp", "qwen38_builtin"),
 }
 
 # Fail-closed locks per family: quant_v, batch, ubatch.
 FAMILY_LOCKS: Final[dict[str, tuple[str, str, str]]] = {
     "metal_parity": ("turbo4", "2048", "512"),
     "v100_product": ("turbo3", "8192", "2048"),
+    "qwen38_builtin": ("turbo4.8", "2048", "512"),
 }
 
 DEFAULT_SUITE_CONFIG = (
@@ -110,16 +114,38 @@ def load_suite_config(path: Path) -> dict[str, str]:
             f"{family!r} (profile={profile!r}, got {qb}/{qu})"
         )
 
+    shared_raw = raw.get("shared_nextn")
+    shared_nextn = False
+    if isinstance(shared_raw, bool):
+        shared_nextn = shared_raw
+    elif shared_raw is not None and str(shared_raw).strip() != "":
+        shared_nextn = str(shared_raw).strip().lower() in ("1", "true", "yes", "on")
+    if family == "qwen38_builtin" and not shared_nextn:
+        raise SystemExit(
+            "FAIL: profile family qwen38_builtin requires shared_nextn: true "
+            "(built-in NextN; refusing silent Gemma-style --mtp-head)"
+        )
+    if shared_nextn and str(raw.get("model_draft") or "").strip():
+        raise SystemExit(
+            "FAIL: shared_nextn=true forbids model_draft "
+            "(refusing foreign --model-draft / --mtp-head on built-in NextN)"
+        )
+
     if arm == "mtp":
         for key in MTP_KEYS:
             _req(raw, key)
         spec_n = _req(raw, "spec_draft_n_max")
         spec_p = _req(raw, "spec_draft_p_min")
+        spec_type = str(raw.get("spec_type") or "draft-mtp").strip() or "draft-mtp"
     else:
-        # nomtp arm: still export MTP knobs empty-forbidden for mixed runners that need them
-        # from a paired mtp yaml — require explicit TASK066_MODEL_DRAFT at runner level.
+        # nomtp arm: still export MTP knobs for mixed runners that need them
+        # from a paired mtp yaml — Gemma path still needs TASK066_MODEL_DRAFT.
         spec_n = str(raw.get("spec_draft_n_max") or "2").strip()
         spec_p = str(raw.get("spec_draft_p_min") or "0.95").strip()
+        if family == "qwen38_builtin":
+            spec_n = "2"
+            spec_p = "0.9"
+        spec_type = "draft-mtp"
 
     prompt = str(raw.get("prompt_file") or "").strip()
     out: dict[str, str] = {
@@ -127,6 +153,7 @@ def load_suite_config(path: Path) -> dict[str, str]:
         "TASK069_SUITE_CONFIG": str(path.resolve()),
         "TASK069_SUITE_ARM": arm,
         "TASK069_SUITE_FAMILY": family,
+        "TASK069_SHARED_NEXTN": "1" if shared_nextn else "0",
         "TASK069_BATCH": qb,
         "TASK069_UBATCH": qu,
         "TASK069_CTK": _req(raw, "quant_k"),
@@ -140,6 +167,7 @@ def load_suite_config(path: Path) -> dict[str, str]:
         "TASK069_TENSOR_SPLIT": _req(raw, "tensor_split"),
         "TASK069_MAIN_GPU": _req(raw, "main_gpu"),
         "TASK069_CTX": _req(raw, "context_size"),
+        "TASK069_SPEC_TYPE": spec_type,
         "TASK069_SPEC_DRAFT_N_MAX": spec_n,
         "TASK069_SPEC_DRAFT_P_MIN": spec_p,
         "TASK069_TEMPERATURE": _req(raw, "temperature"),
@@ -156,7 +184,22 @@ def load_suite_config(path: Path) -> dict[str, str]:
         "TASK066_BATCH_MODE": "floor",
         "TASK066_SPEC_DRAFT_N_MAX": spec_n,
         "TASK066_SPEC_DRAFT_P_MIN": spec_p,
+        "TASK066_SHARED_NEXTN": "1" if shared_nextn else "0",
     }
+    head_pct = str(raw.get("head_percent") or "").strip()
+    tail_pct = str(raw.get("tail_percent") or "").strip()
+    if family == "qwen38_builtin":
+        if not head_pct or not tail_pct:
+            raise SystemExit(
+                "FAIL: qwen38_builtin requires head_percent and tail_percent "
+                "(turbo4.8 brackets; refusing silent defaults)"
+            )
+    if head_pct:
+        out["TASK069_HEAD_PERCENT"] = head_pct
+        out["TURBO_LAYER_HEAD_PERCENT"] = head_pct
+    if tail_pct:
+        out["TASK069_TAIL_PERCENT"] = tail_pct
+        out["TURBO_LAYER_TAIL_PERCENT"] = tail_pct
     if prompt:
         # Resolve relative to fork root (parent of tests/).
         fork_root = Path(__file__).resolve().parents[1]

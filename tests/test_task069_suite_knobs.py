@@ -11,6 +11,7 @@ import pytest
 from task069_suite_knobs import FAMILY_LOCKS, load_suite_config
 
 _FIXTURES = Path(__file__).resolve().parent / "fixtures" / "task069"
+_FIXTURES_110 = Path(__file__).resolve().parent / "fixtures" / "task110"
 _KNOBS_PY = Path(__file__).resolve().parent / "task069_suite_knobs.py"
 
 
@@ -77,3 +78,35 @@ def test_cli_print_json_primary() -> None:
     assert proc.returncode == 0, proc.stderr
     assert '"TASK069_CTV": "turbo4"' in proc.stdout
     assert '"TASK069_SUITE_FAMILY": "metal_parity"' in proc.stdout
+
+
+def test_qwen38_builtin_shared_nextn() -> None:
+    mtp = load_suite_config(_FIXTURES_110 / "cuda-qwen38-mtp.reference.yaml")
+    nomtp = load_suite_config(_FIXTURES_110 / "cuda-qwen38-nomtp.reference.yaml")
+    assert mtp["TASK069_SUITE_FAMILY"] == "qwen38_builtin"
+    assert mtp["TASK069_SHARED_NEXTN"] == "1"
+    assert mtp["TASK069_CTV"] == "turbo4.8"
+    assert mtp["TASK069_BATCH"] == "2048"
+    assert mtp["TASK069_UBATCH"] == "512"
+    assert mtp["TASK069_SPEC_TYPE"] == "draft-mtp"
+    assert mtp["TASK069_SPEC_DRAFT_P_MIN"] == "0.9"
+    assert mtp["TURBO_LAYER_HEAD_PERCENT"] == "6"
+    assert mtp["TURBO_LAYER_TAIL_PERCENT"] == "35"
+    assert nomtp["TASK069_SHARED_NEXTN"] == "1"
+    for key in (
+        "TASK069_BATCH",
+        "TASK069_UBATCH",
+        "TASK069_CTV",
+        "TASK069_CTX",
+        "TASK069_TENSOR_SPLIT",
+        "TASK069_MAIN_GPU",
+    ):
+        assert nomtp[key] == mtp[key], key
+
+
+def test_qwen38_rejects_model_draft(tmp_path: Path) -> None:
+    bad = tmp_path / "bad.yaml"
+    src = (_FIXTURES_110 / "cuda-qwen38-mtp.reference.yaml").read_text(encoding="utf-8")
+    bad.write_text(src + "\nmodel_draft: foreign-draft.gguf\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match="shared_nextn=true forbids model_draft"):
+        load_suite_config(bad)

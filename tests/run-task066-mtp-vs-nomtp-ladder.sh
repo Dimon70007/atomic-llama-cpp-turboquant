@@ -66,6 +66,7 @@ resolve_draft() {
   echo ""
 }
 
+SHARED_NEXTN="${TASK066_SHARED_NEXTN:-${TASK069_SHARED_NEXTN:-0}}"
 DRAFT="$(resolve_draft)"
 DEFAULT_PROMPT="${REPO_ROOT}/tests/fixtures/task066/task066_pierre_dolokhov_duel_2k.prompt.txt"
 PROMPT="${TASK066_PROMPT:-${DEFAULT_PROMPT}}"
@@ -82,6 +83,7 @@ CRAM="${TASK066_CRAM:-0}"
 CTXCP="${TASK066_CTXCP:-32}"
 SPEC_N_MAX="${TASK066_SPEC_DRAFT_N_MAX:-2}"
 SPEC_P_MIN="${TASK066_SPEC_DRAFT_P_MIN:-0.95}"
+SPEC_TYPE="${TASK069_SPEC_TYPE:-mtp}"
 SAMPLE_MODE="${TASK066_SAMPLE_MODE:-product}"
 CELL_MODES="${TASK066_CELL_MODES:-both}"
 REQUIRE_IDENTICAL="${TASK066_REQUIRE_IDENTICAL:-0}"
@@ -93,6 +95,12 @@ TENSOR_SPLIT="${TASK069_TENSOR_SPLIT:-}"
 MAIN_GPU="${TASK069_MAIN_GPU:-}"
 
 fail() { echo "FAIL: $*" >&2; exit 2; }
+
+# Qwen3.8 built-in NextN: no separate draft GGUF / --mtp-head.
+if [[ "${SHARED_NEXTN}" == "1" ]]; then
+  DRAFT="${MODEL}"
+  SPEC_TYPE="${TASK069_SPEC_TYPE:-draft-mtp}"
+fi
 
 if [[ "${TASK069_SUITE_PROFILE:-}" == "cuda" ]]; then
   CTK="${TASK069_CTK:?FAIL: TASK069_SUITE_PROFILE=cuda requires TASK069_CTK}"
@@ -108,7 +116,16 @@ if [[ "${TASK069_SUITE_PROFILE:-}" == "cuda" ]]; then
   BATCH_FLOOR="${TASK069_UBATCH:?FAIL: TASK069_SUITE_PROFILE=cuda requires TASK069_UBATCH}"
   SPEC_N_MAX="${TASK069_SPEC_DRAFT_N_MAX:?FAIL: TASK069_SUITE_PROFILE=cuda requires TASK069_SPEC_DRAFT_N_MAX}"
   SPEC_P_MIN="${TASK069_SPEC_DRAFT_P_MIN:?FAIL: TASK069_SUITE_PROFILE=cuda requires TASK069_SPEC_DRAFT_P_MIN}"
-  echo "NOTE: TASK069 CUDA suite knobs: ctk=${CTK} ctv=${CTV} b_max=${BATCH_MAX} floor=${BATCH_FLOOR} ts=${TENSOR_SPLIT} mg=${MAIN_GPU}" >&2
+  if [[ -n "${TASK069_SPEC_TYPE:-}" ]]; then
+    SPEC_TYPE="${TASK069_SPEC_TYPE}"
+  fi
+  if [[ -n "${TASK069_HEAD_PERCENT:-}" ]]; then
+    export TURBO_LAYER_HEAD_PERCENT="${TASK069_HEAD_PERCENT}"
+  fi
+  if [[ -n "${TASK069_TAIL_PERCENT:-}" ]]; then
+    export TURBO_LAYER_TAIL_PERCENT="${TASK069_TAIL_PERCENT}"
+  fi
+  echo "NOTE: TASK069 CUDA suite knobs: ctk=${CTK} ctv=${CTV} b_max=${BATCH_MAX} floor=${BATCH_FLOOR} ts=${TENSOR_SPLIT} mg=${MAIN_GPU} shared_nextn=${SHARED_NEXTN}" >&2
 fi
 
 case "${SAMPLE_MODE}" in
@@ -122,10 +139,14 @@ case "${CELL_MODES}" in
 esac
 
 [[ -f "${MODEL}" ]] || fail "model not found: ${MODEL}
-hint: ./scripts/setup-gemma4-26b-a4b-models.sh"
-[[ -f "${DRAFT}" ]] || fail "MTP draft not found (set DRAFT_GGUF / TASK066_DRAFT)
+hint: ./scripts/setup-gemma4-26b-a4b-models.sh (Gemma) or TASK066_MODEL=/path/to/Qwen3.8-…Q4_K_M.gguf"
+if [[ "${SHARED_NEXTN}" == "1" ]]; then
+  [[ -f "${MODEL}" ]] || fail "shared_nextn=1 but MAIN model missing: ${MODEL}"
+else
+  [[ -f "${DRAFT}" ]] || fail "MTP draft not found (set DRAFT_GGUF / TASK066_DRAFT)
 hint: ./scripts/setup-gemma4-26b-a4b-models.sh
 hint: expected e.g. ${HOME}/models/mtp-gemma-4-26B-A4B-it-Q8_0.gguf"
+fi
 [[ -f "${PROMPT}" ]] || fail "prompt not a file: ${PROMPT}"
 [[ -d "${BUILD_DIR}" ]] || fail "BUILD_DIR missing: ${BUILD_DIR}"
 
@@ -316,16 +337,27 @@ run_cell() {
   fi
 
   if [[ "${mode}" == "mtp" ]]; then
-    args+=(
-      --mtp-head "${DRAFT}"
-      --spec-type mtp
-      --spec-draft-n-max "${SPEC_N_MAX}"
-      --spec-draft-ngl "${NGL}"
-      -ctkd "${CTK}"
-      -ctvd "${CTV}"
-    )
-    if [[ "${SAMPLE_MODE}" == "product" ]]; then
-      args+=(--spec-draft-p-min "${SPEC_P_MIN}")
+    if [[ "${SHARED_NEXTN}" == "1" ]]; then
+      # Built-in NextN in the same GGUF (Qwen3.8): no --mtp-head / no second load.
+      args+=(
+        --spec-type "${SPEC_TYPE}"
+        --spec-draft-n-max "${SPEC_N_MAX}"
+      )
+      if [[ "${SAMPLE_MODE}" == "product" ]]; then
+        args+=(--spec-draft-p-min "${SPEC_P_MIN}")
+      fi
+    else
+      args+=(
+        --mtp-head "${DRAFT}"
+        --spec-type mtp
+        --spec-draft-n-max "${SPEC_N_MAX}"
+        --spec-draft-ngl "${NGL}"
+        -ctkd "${CTK}"
+        -ctvd "${CTV}"
+      )
+      if [[ "${SAMPLE_MODE}" == "product" ]]; then
+        args+=(--spec-draft-p-min "${SPEC_P_MIN}")
+      fi
     fi
   fi
 

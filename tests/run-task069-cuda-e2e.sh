@@ -11,6 +11,7 @@
 #   ./tests/run-task069-cuda-e2e.sh ubatch-ladder
 #   ./tests/run-task069-cuda-e2e.sh mtp-vs-nomtp
 #   ./tests/run-task069-cuda-e2e.sh all-e2e
+#   ./tests/run-task069-cuda-e2e.sh qwen38-short
 #   ./tests/run-task069-cuda-e2e.sh env
 #   ./tests/run-task069-cuda-e2e.sh help
 #
@@ -20,6 +21,7 @@
 #   TASK066_UBATCH_LIST / TASK066_REPEAT_LARGE / TASK066_CTX_OVERRIDE
 #
 # Docs: ../../tasks/TASK-069-cuda-e2e-fixture.md
+# TASK-110 Qwen3.8 shared NextN: see tests/run-task110-cuda-quality.sh
 
 set -euo pipefail
 
@@ -48,6 +50,7 @@ Commands:
   ubatch-ladder   run-task066-ubatch-ladder.sh
   mtp-vs-nomtp    run-task066-mtp-vs-nomtp-ladder.sh
   all-e2e         mtp-e2e → ubatch-s8 → ubatch-ladder → mtp-vs-nomtp (same env)
+  qwen38-short    TASK-110 greedy short-duel + H2/Q2 stamp (shared NextN)
   env             load knobs and print exports (no test run)
   help            this text
 
@@ -74,36 +77,52 @@ stamp_utc() {
 }
 
 load_env() {
-  local suite_config model draft prompt build_dir
+  local suite_config model draft prompt build_dir shared_nextn
 
   suite_config="$(resolve_file TASK069_SUITE_CONFIG \
     "${TASK069_SUITE_CONFIG:-}" \
     "${DEFAULT_SUITE_CONFIG}")"
 
-  model="$(resolve_file TASK066_MODEL \
-    "${TASK066_MODEL:-}" \
-    "${SCRATCH_DIR}/gemma-4-26B-A4B-it-UD-IQ4_XS.gguf" \
-    "${MODELS_DIR}/gemma-4-26B-A4B-it-UD-IQ4_XS.gguf")"
+  # Load knobs first so shared_nextn / family decide draft resolution.
+  # shellcheck disable=SC1090
+  eval "$(python3 "${KNOBS_PY}" --config "${suite_config}" --export-shell)"
+  export TASK069_SUITE_CONFIG="${suite_config}"
 
-  draft="$(resolve_file TASK066_MODEL_DRAFT \
-    "${TASK066_MODEL_DRAFT:-}" \
-    "${SCRATCH_DIR}/mtp-gemma-4-26B-A4B-it-Q8_0.gguf" \
-    "${MODELS_DIR}/mtp-gemma-4-26B-A4B-it-Q8_0.gguf")"
+  shared_nextn="${TASK069_SHARED_NEXTN:-0}"
+
+  if [[ "${shared_nextn}" == "1" ]]; then
+    # Qwen3.8 built-in NextN: operator must pass TASK066_MODEL (no Gemma scratch default).
+    [[ -n "${TASK066_MODEL:-}" ]] || fail \
+      "shared_nextn=1 requires TASK066_MODEL=/path/to/Qwen3.8-…Q4_K_M.gguf (refusing silent model)"
+    [[ -f "${TASK066_MODEL}" ]] || fail "TASK066_MODEL not a file: ${TASK066_MODEL}"
+    model="${TASK066_MODEL}"
+    draft="${model}"
+    export TASK066_MODEL_DRAFT=""
+    export DRAFT_GGUF="${model}"
+    export TASK066_DRAFT="${model}"
+    export TASK066_SHARED_NEXTN=1
+  else
+    model="$(resolve_file TASK066_MODEL \
+      "${TASK066_MODEL:-}" \
+      "${SCRATCH_DIR}/gemma-4-26B-A4B-it-UD-IQ4_XS.gguf" \
+      "${MODELS_DIR}/gemma-4-26B-A4B-it-UD-IQ4_XS.gguf")"
+    draft="$(resolve_file TASK066_MODEL_DRAFT \
+      "${TASK066_MODEL_DRAFT:-}" \
+      "${SCRATCH_DIR}/mtp-gemma-4-26B-A4B-it-Q8_0.gguf" \
+      "${MODELS_DIR}/mtp-gemma-4-26B-A4B-it-Q8_0.gguf")"
+    export TASK066_MODEL_DRAFT="${draft}"
+    export DRAFT_GGUF="${draft}"
+    export TASK066_SHARED_NEXTN=0
+  fi
 
   prompt="$(resolve_file TASK066_PROMPT \
     "${TASK066_PROMPT:-}" \
     "${DEFAULT_PROMPT}" \
     "${REPO_ROOT}/tests/fixtures/task066/task066_pierre_dolokhov_duel_2k.prompt.txt")"
 
-  export TASK069_SUITE_CONFIG="${suite_config}"
   export TASK066_MODEL="${model}"
   export MAIN_GGUF="${model}"
-  export TASK066_MODEL_DRAFT="${draft}"
-  export DRAFT_GGUF="${draft}"
   export TASK066_PROMPT="${prompt}"
-
-  # shellcheck disable=SC1090
-  eval "$(python3 "${KNOBS_PY}" --config "${suite_config}" --export-shell)"
 
   if [[ -n "${TASK066_CTX_OVERRIDE:-}" ]]; then
     export TASK066_CTX="${TASK066_CTX_OVERRIDE}"
@@ -126,10 +145,10 @@ load_env() {
   export SKIP_HEAVY="${SKIP_HEAVY:-1}"
   export REBUILD="${REBUILD:-0}"
 
-  echo "task069-cuda-e2e: profile=${TASK069_SUITE_PROFILE:-?} arm=${TASK069_SUITE_ARM:-?}"
+  echo "task069-cuda-e2e: profile=${TASK069_SUITE_PROFILE:-?} arm=${TASK069_SUITE_ARM:-?} family=${TASK069_SUITE_FAMILY:-?} shared_nextn=${TASK069_SHARED_NEXTN:-0}"
   echo "  config=${TASK069_SUITE_CONFIG}"
   echo "  model=${TASK066_MODEL}"
-  echo "  draft=${TASK066_MODEL_DRAFT}"
+  echo "  draft=${DRAFT_GGUF:-${TASK066_MODEL_DRAFT:-}}"
   echo "  prompt=${TASK066_PROMPT}"
   echo "  build=${BUILD_DIR}"
   echo "  ctx=${TASK066_CTX} batch=${TASK069_BATCH} ubatch=${TASK069_UBATCH} ctv=${TASK069_CTV} ts=${TASK069_TENSOR_SPLIT} mg=${TASK069_MAIN_GPU}"
@@ -183,6 +202,13 @@ case "${CMD}" in
     run_one ubatch-ladder "${REPO_ROOT}/tests/run-task066-ubatch-ladder.sh"
     run_one mtp-vs-nomtp "${REPO_ROOT}/tests/run-task066-mtp-vs-nomtp-ladder.sh"
     echo "OK: all-e2e finished"
+    ;;
+  qwen38-short)
+    # TASK-110 quality localizer (shared NextN). Default suite config → task110 fixture.
+    if [[ -z "${TASK069_SUITE_CONFIG:-}" ]]; then
+      export TASK069_SUITE_CONFIG="${REPO_ROOT}/tests/fixtures/task110/cuda-qwen38-mtp.reference.yaml"
+    fi
+    exec bash "${REPO_ROOT}/tests/run-task110-cuda-quality.sh" "$@"
     ;;
   *)
     fail "unknown command '${CMD}' (try: help)"

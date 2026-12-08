@@ -93,6 +93,20 @@ case "${SUITE}" in
   fullgraph)
     run_one fullgraph "${REPO_ROOT}/tests/run-task066-fullgraph-corners.sh"
     ;;
+  cb-fusion)
+    # Metal-only binary (test-metal-cb-fusion). On CUDA: SKIP 77 (TASK-069/110).
+    if [[ "$(uname -s 2>/dev/null || echo unknown)" != "Darwin" ]]; then
+      echo "SKIP: SUITE=cb-fusion is Metal-only (no CUDA target); exit 77" | tee -a "${OUT_DIR}/summary.txt"
+      echo "VERDICT=SKIP" | tee -a "${OUT_DIR}/summary.txt"
+      exit 77
+    fi
+    if [[ ! -f "${REPO_ROOT}/tests/run-task066-cb-fusion-corners.sh" ]]; then
+      echo "SKIP: cb-fusion runner deleted with fusion module (TASK-071); exit 77" | tee -a "${OUT_DIR}/summary.txt"
+      echo "VERDICT=SKIP" | tee -a "${OUT_DIR}/summary.txt"
+      exit 77
+    fi
+    run_one cb-fusion "${REPO_ROOT}/tests/run-task066-cb-fusion-corners.sh"
+    ;;
   b1-shared-kv)
     run_one b1-shared-kv "${REPO_ROOT}/tests/run-task066-b1-shared-kv-audit.sh"
     ;;

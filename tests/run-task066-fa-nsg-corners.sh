@@ -7,7 +7,7 @@
 # Env:
 #   BUILD_DIR   — cmake build dir (default: <repo>/build)
 #   REBUILD=1   — rebuild test-flash-attn-batch-invariance before run
-#   BACKEND_FILTER — test-backend-ops -b (default: MTL0 on Darwin Metal)
+#   BACKEND_FILTER — test-backend-ops -b (default: MTL0 on Darwin, CUDA0 elsewhere)
 
 set -euo pipefail
 
@@ -44,8 +44,11 @@ RC_CORNERS=${PIPESTATUS[0]}
 set -e
 echo "corners_exit=${RC_CORNERS}" | tee "${OUT_DIR}/c1c2c4.exit"
 
-# Backend id on Darwin Metal is MTL0 (not the string "Metal").
-BACKEND_FILTER="${BACKEND_FILTER:-MTL0}"
+# Backend id: Darwin Metal = MTL0; Linux CUDA = CUDA0 (override with BACKEND_FILTER=).
+# shellcheck source=/dev/null
+source "${REPO_ROOT}/tests/task066_default_backend_filter.sh"
+BACKEND_FILTER="$(task066_default_backend_filter)"
+export BACKEND_FILTER
 
 echo "==> C6 smoke: FLASH_ATTN_EXT product turbo4_vec cases (related regression) -b ${BACKEND_FILTER}"
 set +e

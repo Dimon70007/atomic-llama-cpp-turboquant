@@ -5,7 +5,7 @@
 # Usage:
 #   ./tests/run-task066-mul-mat-corners.sh [OUT_DIR]
 # Env:
-#   BUILD_DIR, REBUILD=1, BACKEND_FILTER (default MTL0)
+#   BUILD_DIR, REBUILD=1, BACKEND_FILTER (default MTL0 Darwin / CUDA0 else)
 
 set -euo pipefail
 
@@ -41,7 +41,10 @@ RC_CORNERS=${PIPESTATUS[0]}
 set -e
 echo "corners_exit=${RC_CORNERS}" | tee "${OUT_DIR}/c1c4c5.exit"
 
-BACKEND_FILTER="${BACKEND_FILTER:-MTL0}"
+# shellcheck source=/dev/null
+source "${REPO_ROOT}/tests/task066_default_backend_filter.sh"
+BACKEND_FILTER="$(task066_default_backend_filter)"
+export BACKEND_FILTER
 
 echo "==> C6 smoke: MUL_MAT q8_0 subset -b ${BACKEND_FILTER}"
 set +e

@@ -23,11 +23,10 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-S_DEFAULT = (
-    "FA_TILE;NO_MV_EXT;FLOAT_TILE;MM_MIN;FUSION_CB;"
-    "MOE_VIEW_ADD;ISWA_PADS;SHARED_KV;SWA_HWM_LOG"
-)
+# TASK-071 tip-4 only (deleted MM_MIN / FUSION_CB / MOE_VIEW_ADD / SHARED_KV / SWA_HWM_LOG).
+S_DEFAULT = "FA_TILE;NO_MV_EXT;FLOAT_TILE;ISWA_PADS"
 
+# CUDA host: omit Metal-only bins (no rule to make target → ensure_builds RED).
 BUILD_TARGETS = [
     "test-iswa-size-swa",
     "test-flash-attn-batch-invariance",
@@ -38,7 +37,6 @@ BUILD_TARGETS = [
     "test-moe-router-row0-parity",
     "test-moe-out-row0-parity",
     "test-fullgraph-decode-row0-parity",
-    "test-metal-mul-mm-policy",
     "test-ubatch-s8-s1024-row0-parity",
     "llama-cli",
 ]
@@ -275,9 +273,202 @@ def run_cmd(
             return 124, log_path.read_text(encoding="utf-8", errors="replace")
 
 
+# Host CUDA SSOT (same file as scripts/linux/cuda-toolkit-pin.sh / llamacpp-build-common).
+_CUDA_SSOT_ENV = Path("/etc/linux_to_mac/cuda-toolkit.env")
+
+
+def _parse_export_assignment(text: str, key: str) -> str:
+    """Return value of `export KEY=...` / `KEY=...` from an env file body."""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("export "):
+            line = line[len("export ") :].strip()
+        if not line.startswith(f"{key}="):
+            continue
+        return line.split("=", 1)[1].strip().strip("'").strip('"')
+    return ""
+
+
+def resolve_cuda_nvcc(
+    env: dict[str, str],
+    *,
+    ssot_path: Path | None = None,
+) -> Path:
+    """Resolve nvcc from CUDACXX / CUDA_HOME / host SSOT. Fail closed if missing."""
+    cudacxx = str(env.get("CUDACXX") or "").strip()
+    if cudacxx:
+        path = Path(cudacxx)
+        if path.is_file() and os.access(path, os.X_OK):
+            return path.resolve()
+        fail(f"CUDACXX is not an executable nvcc: {cudacxx}")
+
+    cuda_home = str(env.get("CUDA_HOME") or env.get("CUDAToolkit_ROOT") or "").strip()
+    if cuda_home:
+        path = Path(cuda_home) / "bin" / "nvcc"
+        if path.is_file() and os.access(path, os.X_OK):
+            return path.resolve()
+        fail(f"CUDA_HOME/CUDAToolkit_ROOT nvcc missing: {path}")
+
+    ssot = ssot_path if ssot_path is not None else _CUDA_SSOT_ENV
+    if ssot.is_file():
+        body = ssot.read_text(encoding="utf-8", errors="replace")
+        root = _parse_export_assignment(body, "CUDA_HOME") or _parse_export_assignment(
+            body, "CUDAToolkit_ROOT"
+        )
+        cudacxx_ssot = _parse_export_assignment(body, "CUDACXX")
+        path = Path(cudacxx_ssot) if cudacxx_ssot else (
+            Path(root) / "bin" / "nvcc" if root else Path()
+        )
+        if path.is_file() and os.access(path, os.X_OK):
+            return path.resolve()
+        fail(f"CUDA SSOT nvcc missing under {ssot}: tried {path}")
+
+    fail(
+        "missing CUDA nvcc: set CUDACXX or CUDA_HOME, or install SSOT "
+        f"({_CUDA_SSOT_ENV}); re-run: make install-nvidia-v100-stack"
+    )
+    raise AssertionError("unreachable")
+
+
+def read_cached_cuda_compiler(cache_path: Path) -> str:
+    """Read CMAKE_CUDA_COMPILER from CMakeCache (FILEPATH or STRING)."""
+    if not cache_path.is_file():
+        return ""
+    for raw in cache_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if raw.startswith("CMAKE_CUDA_COMPILER:FILEPATH="):
+            return raw.split("=", 1)[1].strip()
+        if raw.startswith("CMAKE_CUDA_COMPILER:STRING="):
+            return raw.split("=", 1)[1].strip()
+    return ""
+
+
+def cuda_compiler_matches_ssot(cached: str, want: Path) -> bool:
+    """True when cache pin exists, is executable, and resolves to want."""
+    if not cached:
+        return False
+    path = Path(cached)
+    if not path.is_file() or not os.access(path, os.X_OK):
+        return False
+    try:
+        return path.resolve() == want.resolve()
+    except OSError:
+        return False
+
+
+def read_cached_cmake_bools(cache_path: Path, prefix: str) -> dict[str, str]:
+    """Read BOOL cache entries whose names start with prefix (e.g. TASK066_)."""
+    out: dict[str, str] = {}
+    if not cache_path.is_file():
+        return out
+    for raw in cache_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if ":BOOL=" not in raw or not raw.startswith(prefix):
+            continue
+        name, _, val = raw.partition(":BOOL=")
+        if name:
+            out[name] = val.strip()
+    return out
+
+
+def read_cached_cudart_library(cache_path: Path) -> str:
+    """Return CUDA_cudart_LIBRARY / CUDA_CUDART from CMakeCache when present."""
+    if not cache_path.is_file():
+        return ""
+    for key in ("CUDA_cudart_LIBRARY:FILEPATH=", "CUDA_CUDART:FILEPATH="):
+        for raw in cache_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if raw.startswith(key):
+                return raw.split("=", 1)[1].strip()
+    return ""
+
+
+def cuda_toolkit_paths_match_ssot(cache_path: Path, want_nvcc: Path) -> bool:
+    """False when cudart (or nvcc) is pinned outside the SSOT toolkit tree."""
+    toolkit = want_nvcc.resolve().parent.parent
+    if not cuda_compiler_matches_ssot(read_cached_cuda_compiler(cache_path), want_nvcc):
+        return False
+    cudart = read_cached_cudart_library(cache_path)
+    if not cudart:
+        return True
+    try:
+        return Path(cudart).resolve().is_relative_to(toolkit)
+    except (OSError, ValueError):
+        return False
+
+
+def ensure_cuda_cmake_compiler(
+    build_dir: Path,
+    log_path: Path,
+    env: dict[str, str],
+    *,
+    ssot_path: Path | None = None,
+) -> Path:
+    """Drop+reconfigure when CMakeCache pins stale/missing CUDA toolkit (TASK-110 F4).
+
+    A compiler-only ``-DCMAKE_CUDA_COMPILER=…`` rewrite is not enough: FindCUDAToolkit
+    can leave ``CUDA_cudart_LIBRARY`` on distro ``/usr/lib/.../libcudart.so`` while
+    nvcc is under ``/usr/local/cuda-12.6``. Match product
+    ``llamacpp_drop_stale_cuda_cmake_cache``: delete the cache, then configure with
+    SSOT env + explicit compiler, preserving ``TASK066_*`` BOOL tip levers.
+    """
+    want = resolve_cuda_nvcc(env, ssot_path=ssot_path)
+    cache = build_dir / "CMakeCache.txt"
+    if cache.is_file() and cuda_toolkit_paths_match_ssot(cache, want):
+        return want
+
+    tip_bools = read_cached_cmake_bools(cache, "TASK066_")
+    cached_nvcc = read_cached_cuda_compiler(cache)
+    cached_cudart = read_cached_cudart_library(cache)
+    if cache.is_file():
+        cache.unlink()
+        print(
+            f"NOTE: dropping stale CMakeCache "
+            f"(nvcc={cached_nvcc or '<empty>'}, cudart={cached_cudart or '<empty>'}) "
+            f"→ want {want}",
+            flush=True,
+        )
+
+    toolkit = str(want.parent.parent)
+    env_cfg = dict(env)
+    env_cfg["CUDACXX"] = str(want)
+    env_cfg["CUDA_HOME"] = toolkit
+    env_cfg["CUDAToolkit_ROOT"] = toolkit
+    # Prefer SSOT bin ahead of any residual /usr/bin on PATH.
+    env_cfg["PATH"] = f"{want.parent}:{env_cfg.get('PATH', '')}"
+
+    cfg_log = log_path.with_name(log_path.stem + "-cuda-reconfigure.log")
+    cmd = [
+        "cmake",
+        "-S",
+        str(REPO_ROOT),
+        "-B",
+        str(build_dir),
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DGGML_CUDA=ON",
+        "-DCMAKE_CUDA_ARCHITECTURES=70",
+        f"-DCMAKE_CUDA_COMPILER={want}",
+    ]
+    for name, val in sorted(tip_bools.items()):
+        cmd.append(f"-D{name}={val}")
+
+    rc, _ = run_cmd(cmd, cwd=REPO_ROOT, env=env_cfg, log_path=cfg_log)
+    if rc != 0:
+        fail(
+            f"cmake reconfigure for CUDA SSOT failed for {build_dir} "
+            f"(see {cfg_log})"
+        )
+    if not cuda_toolkit_paths_match_ssot(cache, want):
+        fail(
+            f"after reconfigure CUDA toolkit still stale under {build_dir} "
+            f"(nvcc={read_cached_cuda_compiler(cache)!r}, "
+            f"cudart={read_cached_cudart_library(cache)!r}; want {want})"
+        )
+    return want
+
+
 def ensure_builds(build_dir: Path, log_path: Path, env: dict[str, str]) -> None:
     if not build_dir.is_dir():
         fail(f"BUILD_DIR missing: {build_dir}")
+    # Drop/re-pin stale /usr/bin/nvcc (TASK-110 F4) before cmake --build.
+    ensure_cuda_cmake_compiler(build_dir, log_path, env)
     nproc = str(os.cpu_count() or 4)
     cmd = ["cmake", "--build", str(build_dir), "--parallel", nproc, "--target", *BUILD_TARGETS]
     rc, _ = run_cmd(cmd, cwd=REPO_ROOT, env=env, log_path=log_path)
