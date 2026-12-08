@@ -3104,6 +3104,9 @@ bool ggml_metal_op_flash_attn_ext_use_vec(const ggml_tensor * op) {
 static bool ggml_metal_op_flash_attn_ext_use_turbo_flash(const ggml_tensor * op) {
     assert(op->op == GGML_OP_FLASH_ATTN_EXT);
 
+    // TurboFlash two-pass path ignores indexed bias; keep indexed graphs on the real FA kernels.
+    if (ggml_flash_attn_ext_has_indexed_bias(op)) return false;
+
     const int64_t ne01 = op->src[0]->ne[1]; // batch size (queries)
     const int64_t ne00 = op->src[0]->ne[0]; // head size
 
