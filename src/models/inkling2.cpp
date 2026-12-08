@@ -293,30 +293,21 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
 
     auto * mask = swa ? attn->get_kq_mask_swa() : attn->get_kq_mask();
     const int64_t streams = mask->ne[3];
-    const int64_t n_kv = distances[swa]->ne[0];
     auto * sinks = build_lora_mm(l.attn_sink_proj, inputs[0]);
-    // project r on the bias table first, then gather by distance: only the gathered bias is n_kv x n_tokens x nh
+    // project r on the bias table first; the FA backend gathers by distance
     auto * table = ggml_mul_mat(ctx0, ggml_pad(ctx0, l.attn_rel_bias, 0, 1, 0, 0), r);
     if (cparams.flash_attn) {
         // exp(s - t)/(1 + sum(exp(s - t))) = exp(s)/(exp(t) + sum(exp(s))).
         table = ggml_sub(ctx0, table, ggml_reshape_3d(ctx0, sinks, 1, nh, n_tokens));
-    } else {
-        // build_attn scales the bias along with QK; FA adds the mask after scaling QK.
-        table = ggml_scale(ctx0, table, sqrtf(hd));
-    }
-    table = ggml_cont(ctx0, ggml_permute(ctx0, table, 1, 0, 2, 3));
-    auto * bias = ggml_get_rows(ctx0, table, distances[swa]);
-    bias = ggml_cont(ctx0, ggml_permute(ctx0, ggml_reshape_4d(ctx0, bias, nh, n_kv, n_tokens/streams, streams), 2, 0, 1, 3));
-    ggml_tensor * fa_mask = nullptr;
-    if (cparams.flash_attn) {
-        fa_mask = ggml_cast(ctx0, ggml_add(ctx0, bias, ggml_cast(ctx0, mask, GGML_TYPE_F32)), GGML_TYPE_F16);
         sinks = ggml_fill(ctx0, ggml_new_tensor_1d(ctx0, GGML_TYPE_F32, nh), 0.0f);
-        bias = nullptr;
     } else {
+        // build_attn scales the bias along with QK; FA adds it after scaling QK.
+        table = ggml_scale(ctx0, table, sqrtf(hd));
         sinks = ggml_reshape_4d(ctx0, ggml_cont(ctx0, ggml_permute(ctx0,
                 ggml_reshape_3d(ctx0, sinks, nh, n_tokens/streams, streams), 1, 0, 2, 3)), 1, n_tokens/streams, nh, streams);
     }
-    cur = build_attn(attn, nullptr, nullptr, nullptr, q, k, v, bias, sinks, nullptr, 1.0f/sqrtf(hd), il, fa_mask);
+    cur = build_attn(attn, nullptr, nullptr, nullptr, q, k, v, nullptr, sinks, nullptr, 1.0f/sqrtf(hd), il,
+            cparams.flash_attn ? mask : nullptr, table, distances[swa]);
     cur = ggml_mul(ctx0, cur, ggml_sigmoid(ctx0, build_lora_mm(l.wqkv_gate, inputs[0])));
     cur = convolve(build_lora_mm(l.wo, cur), l.attn_post_conv, nullptr, state, history, recr, 2*kv);
 

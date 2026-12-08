@@ -1142,7 +1142,9 @@ struct llm_graph_context {
             ggml_tensor * v_mla,   // [n_embd_head_v_mla, n_embd_head_v, n_head_v]
                 int64_t   n_kv_max,
                   float   kq_scale,
-                    int   il) const;
+                    int   il,
+            ggml_tensor * bias_table   = nullptr, // [n_bins, n_head_q, n_tokens] F32
+            ggml_tensor * bias_indices = nullptr) const; // [n_kv, n_tokens] I32
 
     llm_graph_input_attn_no_cache * build_attn_inp_no_cache() const;
 
@@ -1229,7 +1231,9 @@ struct llm_graph_context {
             ggml_tensor * v_mla, // [n_embd_head_v_mla, n_embd_head_v, n_head_v]
                   float   kq_scale,
                     int   il,
-            ggml_tensor * kq_mask = nullptr) const;
+            ggml_tensor * kq_mask     = nullptr,
+            ggml_tensor * bias_table   = nullptr, // [n_bins, n_head_q, n_tokens] F32
+            ggml_tensor * bias_indices = nullptr) const; // [n_kv, n_tokens] I32
 
     llm_graph_input_attn_k_iswa * build_attn_inp_k_iswa() const;
 
