@@ -7822,9 +7822,10 @@ struct test_flash_attn_ext_indexed_bias : public test_case {
     const int64_t n_bins;
     const bool sinks;
     const ggml_type type_KV;
+    const float bias_range;
 
     std::string vars() override {
-        return VARS_TO_STR9(hs, nh, gqa, kv, nb, n_stream, n_bins, sinks, type_KV);
+        return VARS_TO_STR10(hs, nh, gqa, kv, nb, n_stream, n_bins, sinks, type_KV, bias_range);
     }
 
     double max_nmse_err() override {
@@ -7832,8 +7833,8 @@ struct test_flash_attn_ext_indexed_bias : public test_case {
     }
 
     test_flash_attn_ext_indexed_bias(int64_t hs = 128, int64_t nh = 2, int64_t gqa = 3, int64_t kv = 768, int64_t nb = 7, int64_t n_stream = 2,
-                                     int64_t n_bins = 17, bool sinks = true, ggml_type type_KV = GGML_TYPE_F16)
-        : hs(hs), nh(nh), gqa(gqa), kv(kv), nb(nb), n_stream(n_stream), n_bins(n_bins), sinks(sinks), type_KV(type_KV) {}
+                                     int64_t n_bins = 17, bool sinks = true, ggml_type type_KV = GGML_TYPE_F16, float bias_range = 4.0f)
+        : hs(hs), nh(nh), gqa(gqa), kv(kv), nb(nb), n_stream(n_stream), n_bins(n_bins), sinks(sinks), type_KV(type_KV), bias_range(bias_range) {}
 
     ggml_tensor * build_graph(ggml_context * ctx) override {
         ggml_tensor * q = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, hs, nb, nh*gqa, n_stream);
@@ -7892,7 +7893,7 @@ struct test_flash_attn_ext_indexed_bias : public test_case {
                 }
                 ggml_backend_tensor_set(t, idx.data(), 0, idx.size()*sizeof(int32_t));
             } else if (strcmp(t->name, "table") == 0) {
-                init_tensor_uniform(t, -4.0f, 4.0f);
+                init_tensor_uniform(t, -bias_range, bias_range);
             } else if (strcmp(t->name, "s") == 0) {
                 init_tensor_uniform(t, -10.0f, 10.0f);
             } else {
@@ -10920,6 +10921,8 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         test_cases.emplace_back(new test_flash_attn_ext_indexed_bias(128, 2, 3, 768, 1, 1, 17, true, type));
         test_cases.emplace_back(new test_flash_attn_ext_indexed_bias(128, 2, 3, 768, 7, 2, 17, true, type));
     }
+    // large table magnitude: exercises F16 bias gather precision against F32 reference
+    test_cases.emplace_back(new test_flash_attn_ext_indexed_bias(128, 2, 3, 768, 7, 2, 17, true, GGML_TYPE_F16, 32.0f));
 
     test_cases.emplace_back(new test_cross_entropy_loss     (GGML_TYPE_F32, {   10, 5, 4, 3}));
     test_cases.emplace_back(new test_cross_entropy_loss     (GGML_TYPE_F32, {30000, 1, 1, 1}));
