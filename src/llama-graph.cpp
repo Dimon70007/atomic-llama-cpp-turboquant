@@ -2295,11 +2295,14 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                 GGML_ASSERT(beta > 0.0f && lbeta > 0.0f);
                 GGML_ASSERT(has_gate && "SiTU without gate branch not implemented");
 
-                ggml_tensor * gate_act = ggml_scale(ctx0, ggml_tanh(ctx0, ggml_scale(ctx0, cur, 1.0f/beta)), beta);
-                gate_act = ggml_mul(ctx0, gate_act, ggml_sigmoid(ctx0, cur));
+                // ffn_moe_gate/up can be views into a merged gate_up tensor; SCALE needs contiguous inputs
+                ggml_tensor * gate = ggml_cont(ctx0, cur);
+                ggml_tensor * up_c = ggml_cont(ctx0, up);
+                ggml_tensor * gate_act = ggml_scale(ctx0, ggml_tanh(ctx0, ggml_scale(ctx0, gate, 1.0f/beta)), beta);
+                gate_act = ggml_mul(ctx0, gate_act, ggml_sigmoid(ctx0, gate));
                 cb(gate_act, "ffn_moe_situ", il);
 
-                ggml_tensor * up_cap = ggml_scale(ctx0, ggml_tanh(ctx0, ggml_scale(ctx0, up, 1.0f/lbeta)), lbeta);
+                ggml_tensor * up_cap = ggml_scale(ctx0, ggml_tanh(ctx0, ggml_scale(ctx0, up_c, 1.0f/lbeta)), lbeta);
                 cur = ggml_mul(ctx0, gate_act, up_cap);
                 cb(cur, "ffn_moe_situ_glu", il);
             } break;
