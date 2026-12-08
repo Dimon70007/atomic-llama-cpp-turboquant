@@ -613,6 +613,13 @@ if (NOT LLAMA_USE_SYSTEM_GGML)
     llama_build_and_test(test-alloc.cpp)
 endif()
 
+# TASK-116: known-bug probe for the indexed-bias layer-device proxy.
+# Needs two accelerator devices; exits 77 when unavailable.
+llama_build(test-inkling2-indexed-bias-layer-device.cpp)
+target_include_directories(test-inkling2-indexed-bias-layer-device PRIVATE ${PROJECT_SOURCE_DIR}/src)
+llama_test(test-inkling2-indexed-bias-layer-device LABEL "known-bug")
+set_tests_properties(test-inkling2-indexed-bias-layer-device PROPERTIES SKIP_RETURN_CODE 77)
+
 llama_build(test-export-graph-ops.cpp)
 if (TARGET gguf-model-data)
     target_link_libraries(test-export-graph-ops PRIVATE gguf-model-data)

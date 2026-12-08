@@ -59,6 +59,24 @@ static bool llm_sched_needs_moe_f16_act_guard(ggml_backend_sched_t sched) {
     return false;
 }
 
+// TASK-116 seam: layer_dev is ignored until the base graph context has a model.
+ggml_backend_dev_t llm_graph_indexed_bias_decision_dev(
+        ggml_backend_sched_t sched, ggml_backend_t backend_cpu, ggml_backend_dev_t layer_dev) {
+    (void) layer_dev;
+    ggml_backend_dev_t dev = nullptr;
+    for (int i = 0; i < ggml_backend_sched_get_n_backends(sched); ++i) {
+        auto * bdev = ggml_backend_get_device(ggml_backend_sched_get_backend(sched, i));
+        if (ggml_backend_dev_type(bdev) != GGML_BACKEND_DEVICE_TYPE_CPU) {
+            dev = bdev;
+            break;
+        }
+    }
+    if (!dev && backend_cpu) {
+        dev = ggml_backend_get_device(backend_cpu);
+    }
+    return dev;
+}
+
 // dedup helpers
 
 static ggml_tensor * build_attn_inp_kq_mask(
@@ -2702,19 +2720,7 @@ ggml_tensor * llm_graph_context::build_attn_mha(
         if (bias_table) {
             ggml_flash_attn_ext_add_indexed_bias(cur, bias_table, bias_indices);
 
-            // the base graph context has no model.dev_layer(il); use the scheduler's
-            // accelerator as the layer-device proxy (CPU-only graphs stay on CPU)
-            ggml_backend_dev_t dev = nullptr;
-            for (int i = 0; i < ggml_backend_sched_get_n_backends(sched); ++i) {
-                auto * bdev = ggml_backend_get_device(ggml_backend_sched_get_backend(sched, i));
-                if (ggml_backend_dev_type(bdev) != GGML_BACKEND_DEVICE_TYPE_CPU) {
-                    dev = bdev;
-                    break;
-                }
-            }
-            if (!dev && backend_cpu) {
-                dev = ggml_backend_get_device(backend_cpu);
-            }
+            const ggml_backend_dev_t dev = llm_graph_indexed_bias_decision_dev(sched, backend_cpu, nullptr);
 
             const bool force_dense = getenv("L2M_FORCE_DENSE_BIAS") != nullptr;
             if (force_dense || (dev && !cparams.offload_kqv && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU) ||

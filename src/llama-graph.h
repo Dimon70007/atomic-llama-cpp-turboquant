@@ -1355,3 +1355,6 @@ struct llm_graph_context {
 
 // TODO: better name
 int32_t llama_relative_position_bucket(llama_pos x, llama_pos y, uint64_t n_buckets, bool bidirectional);
+
+// TASK-116 seam: layer_dev is ignored until the base graph context has a model.
+ggml_backend_dev_t llm_graph_indexed_bias_decision_dev(ggml_backend_sched_t sched, ggml_backend_t backend_cpu, ggml_backend_dev_t layer_dev);
