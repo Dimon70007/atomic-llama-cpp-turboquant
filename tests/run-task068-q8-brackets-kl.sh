@@ -22,6 +22,9 @@
 #                           tail spread outwards from the last dense layer
 #   TASK068_HEAD_PERCENT - head width as % of KV-bearing layers (default: library)
 #   TASK068_TAIL_PERCENT - tail width as % of KV-bearing layers (default: library)
+#   TASK068_TENSOR_SPLIT - optional -ts for multi-GPU (e.g. 1.18,0.82); unset = single-GPU
+#   TASK068_MAIN_GPU - optional -mg (requires TASK068_TENSOR_SPLIT)
+#   TASK068_BATCH / TASK068_UBATCH - optional -b/-ub (product default often 2048/512)
 #   LLAMA_PERPLEXITY - override binary (else arg1)
 #
 # Pass: Mean KLD(-ctv turbo3.8) < Mean KLD(-ctv turbo4) vs -ctv q8_0 base.
@@ -178,7 +181,37 @@ for pair in "TASK068_HEAD_PERCENT:TURBO_LAYER_HEAD_PERCENT" \
   fi
 done
 
-echo "TASK-068 KL drift: model=${MODEL} ctx=${CTX} workdir=${WORKDIR} protect_dense=${PROTECT_DENSE} head_pct=${TASK068_HEAD_PERCENT:-default} tail_pct=${TASK068_TAIL_PERCENT:-default}"
+TENSOR_SPLIT="${TASK068_TENSOR_SPLIT:-}"
+MAIN_GPU="${TASK068_MAIN_GPU:-}"
+if [[ -n "${MAIN_GPU}" && -z "${TENSOR_SPLIT}" ]]; then
+  echo "fail-closed: TASK068_MAIN_GPU set without TASK068_TENSOR_SPLIT" >&2
+  exit 1
+fi
+if [[ -n "${TENSOR_SPLIT}" ]] && ! [[ "${TENSOR_SPLIT}" =~ ^[0-9]+([.][0-9]+)?(,[0-9]+([.][0-9]+)?)+$ ]]; then
+  echo "fail-closed: TASK068_TENSOR_SPLIT must be comma-separated floats (got '${TENSOR_SPLIT}')" >&2
+  exit 1
+fi
+if [[ -n "${MAIN_GPU}" ]] && ! [[ "${MAIN_GPU}" =~ ^[0-9]+$ ]]; then
+  echo "fail-closed: TASK068_MAIN_GPU must be a non-negative integer (got '${MAIN_GPU}')" >&2
+  exit 1
+fi
+
+BATCH="${TASK068_BATCH:-}"
+UBATCH="${TASK068_UBATCH:-}"
+if [[ -n "${BATCH}" ]] && ! [[ "${BATCH}" =~ ^[0-9]+$ ]]; then
+  echo "fail-closed: TASK068_BATCH must be a positive integer (got '${BATCH}')" >&2
+  exit 1
+fi
+if [[ -n "${UBATCH}" ]] && ! [[ "${UBATCH}" =~ ^[0-9]+$ ]]; then
+  echo "fail-closed: TASK068_UBATCH must be a positive integer (got '${UBATCH}')" >&2
+  exit 1
+fi
+if [[ -n "${UBATCH}" && -z "${BATCH}" ]]; then
+  echo "fail-closed: TASK068_UBATCH set without TASK068_BATCH" >&2
+  exit 1
+fi
+
+echo "TASK-068 KL drift: model=${MODEL} ctx=${CTX} workdir=${WORKDIR} protect_dense=${PROTECT_DENSE} head_pct=${TASK068_HEAD_PERCENT:-default} tail_pct=${TASK068_TAIL_PERCENT:-default} ts=${TENSOR_SPLIT:-none} mg=${MAIN_GPU:-none} batch=${BATCH:-default} ubatch=${UBATCH:-default}"
 
 # Common argv: -fit off avoids hard abort when VRAM fit probe fails on Metal hosts.
 PPL_COMMON=(
@@ -190,6 +223,18 @@ PPL_COMMON=(
   -fit off
   -ctk q8_0
 )
+if [[ -n "${BATCH}" ]]; then
+  PPL_COMMON+=(-b "${BATCH}")
+  if [[ -n "${UBATCH}" ]]; then
+    PPL_COMMON+=(-ub "${UBATCH}")
+  fi
+fi
+if [[ -n "${TENSOR_SPLIT}" ]]; then
+  PPL_COMMON+=(-ts "${TENSOR_SPLIT}")
+fi
+if [[ -n "${MAIN_GPU}" ]]; then
+  PPL_COMMON+=(-mg "${MAIN_GPU}")
+fi
 
 echo "== base: -ctk q8_0 -ctv q8_0 (save logits) =="
 "${PPL_BIN}" \
